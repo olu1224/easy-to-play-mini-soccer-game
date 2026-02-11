@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Mini FIFA-Style Soccer Game</title>
+  <style>
+    html,body {margin:0;padding:0;height:100%;background:#228B22;overflow:hidden;}
+    #info, #scoreboard, #timerBar {text-align:center; font-family:sans-serif;}
+    #info, #scoreboard {color:#fff; text-shadow:1px 2px 8px #252;}
+    #suggest {color: #fd5;}
+    #game {display:block; margin:12px auto; background:transparent;}
+    #timerBar {margin-bottom:0; font-size:18px;}
+    #scoreboard {font-size: 32px; margin-bottom: 20px;}
+    #scoreboard .winner {color: gold;}
+    .btn {background:#eaeaea;border-radius:8px;padding:4px 14px;margin:3px;font-size:16px;}
+  </style>
+</head>
+<body>
+  <div id="info">
+    <b>Left (Player 1):</b> W/S/A/D=move, "F"=shoot
+    &nbsp; | &nbsp;
+    <b>Right (Player 2):</b> ↑/↓/←/→=move, "/"=shoot<br>
+    <button class="btn" id="toggleModeBtn">Play: 2 Players</button>
+    <button class="btn" id="restartBtn">Restart</button>
+    <span style="font-size:14px;">(or 1 vs CPU)</span>
+  </div>
+  <canvas id="game" width="740" height="440"></canvas>
+  <div id="timerBar">Time: <span id="timer">90</span> sec</div>
+  <div id="scoreboard">
+    <span id="score1">0</span>
+    <span>-</span>
+    <span id="score2">0</span>
+    <span id="winnerMsg"></span>
+  </div>
+  <audio id="whistle" src="https://cdn.pixabay.com/audio/2022/10/16/audio_12f230cd21.mp3"></audio>
+  <audio id="kick" src="https://cdn.pixabay.com/audio/2022/03/15/audio_115b67507b.mp3"></audio>
+  <script>
+    // ---- DOM
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const score1El = document.getElementById('score1');
+    const score2El = document.getElementById('score2');
+    const winnerMsg = document.getElementById('winnerMsg');
+    const timerEl = document.getElementById('timer');
+    const whistle = document.getElementById('whistle');
+    const kickAudio = document.getElementById('kick');
+    const modeBtn = document.getElementById('toggleModeBtn');
+    const restartBtn = document.getElementById('restartBtn');
+
+    // ---- Settings
+    const fieldW = canvas.width, fieldH = canvas.height;
+    const goalW = 16, goalH = 140;
+    const playerR = 20, ballR = 12, goalieR = 22;
+    let mode2p = true;
+
+    // ---- Teams and ball setup
+    let score1=0, score2=0,
+        maxTime=90, timeLeft=maxTime,
+        gameOver=false, started=false,
+        player1, player2, ball, goalie1, goalie2;
+
+    function initPositions() {
+      player1 = {x:120, y:fieldH/2, vx:0, vy:0, color:'#cafbff', canKick:false, ai:false};
+      player2 = {x:fieldW-120, y:fieldH/2, vx:0, vy:0, color:'#ffd8bc', canKick:false, ai:!mode2p};
+      goalie1  = {x:goalW+10, y:fieldH/2, color:'#ffe97e', ai:true};
+      goalie2  = {x:fieldW-goalW-10, y:fieldH/2, color:'#baff91', ai:true};
+      ball = {x:fieldW/2, y:fieldH/2, vx:0, vy:0, controlling:null};
+    }
+    function startKickoff(dir) {
+      ball.x = fieldW/2; ball.y = fieldH/2;
+      ball.vx = dir * 3; ball.vy = 0;
+      player1.x = 120; player1.y = fieldH/2;
+      player2.x = fieldW-120; player2.y = fieldH/2;
+      goalie1.y = goalie2.y = fieldH/2;
+      ball.controlling = null;
+      started = false;
+    }
+    function resetGame() {
+      score1 = 0; score2 = 0; timeLeft = maxTime; gameOver = false;
+      started = false; lastTime = null;
+      initPositions();
+      winnerMsg.textContent = '';
+      updateScoreDisplay();
+      startKickoff(Math.random()>0.5?1:-1);
+      playWhistle();
+      draw();
+      mainLoop();
+    }
+
+    // --- Audio control ---
+    function playWhistle() { whistle.currentTime=0; whistle.play(); }
+    function playKick() { kickAudio.currentTime=0; kickAudio.play(); }
+
+    // ---- UI
+    modeBtn.onclick = ()=>{
+      mode2p = !mode2p;
+      player2.ai = !mode2p;
+      modeBtn.textContent = 'Play: ' + (mode2p ? '2 Players' : '1 Player vs CPU');
+      resetGame();
+    }
+    restartBtn.onclick = resetGame;
+
+    // ---- Controls
+    let keys = {};
+    document.addEventListener('keydown', e=>{
+      keys[e.key.toLowerCase()] = true;
+      started = true;
+    });
+    document.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+    // ----  Game Loop
+    let lastTime = null;
+    function mainLoop(ts){
+      if(gameOver) return;
+      // --- Timer
+      if(started){
+        if(lastTime) timeLeft -= (ts-lastTime)/1000;
+        if(timeLeft <= 0){ timeLeft = 0; gameOver=true; finishGame(); return; }
+        timerEl.textContent = Math.floor(timeLeft);
+      }
+      lastTime = ts || performance.now();
+
+      // --- Player 1 Controls (WASD)
+      let spd = 4;
+      player1.vx = player1.vy = 0;
+      if(keys['w']) player1.vy = -spd;
+      if(keys['s']) player1.vy = spd;
+      if(keys['a']) player1.vx = -spd*0.91;
+      if(keys['d']) player1.vx = spd*0.91;
+      player1.x = Math.max(goalW+playerR, Math.min(fieldW/2-30, player1.x + player1.vx));
+      player1.y = Math.max(playerR, Math.min(fieldH-playerR, player1.y + player1.vy));
+
+      // --- Player 2 Controls (Arrow keys or AI)
+      spd=4;
+      player2.vx=player2.vy=0;
+      if(!player2.ai){
+        if(keys['arrowup']) player2.vy = -spd;
+        if(keys['arrowdown']) player2.vy = spd;
+        if(keys['arrowleft']) player2.vx = -spd*0.91;
+        if(keys['arrowright']) player2.vx = spd*0.91;
+      } else {
+        if(ball.y>player2.y+4) player2.vy=spd;
+        if(ball.y<player2.y-4) player2.vy=-spd;
+        if(ball.x<player2.x-80) player2.vx=-spd*0.8;
+        if(ball.x>player2.x+30) player2.vx=spd*0.8;
+      }
+      player2.x = Math.max(fieldW/2+30, Math.min(fieldW-goalW-playerR, player2.x + player2.vx));
+      player2.y = Math.max(playerR, Math.min(fieldH-playerR, player2.y + player2.vy));
+
+      // --- Goalie AI
+      goalie1.y += (ball.y-goalie1.y)*0.09;
+      goalie2.y += (ball.y-goalie2.y)*0.09;
+      goalie1.y = Math.max(goalieR, Math.min(fieldH-goalieR, goalie1.y));
+      goalie2.y = Math.max(goalieR, Math.min(fieldH-goalieR, goalie2.y));
+
+      // --- Ball movement & friction
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+      ball.vx *= 0.993;
+      ball.vy *= 0.993;
+
+      // Wall bounce
+      if(ball.y-ballR<0 || ball.y+ballR>fieldH){
+        ball.y = Math.max(ballR,Math.min(fieldH-ballR,ball.y));
+        ball.vy = -ball.vy;
+      }
+
+      // Left & right boundaries (goal detection)
+      let goalL = (ball.x-ballR<goalW) && (ball.y>fieldH/2-goalH/2) && (ball.y<fieldH/2+goalH/2);
+      let goalR = (ball.x+ballR>fieldW-goalW) && (ball.y>fieldH/2-goalH/2) && (ball.y<fieldH/2+goalH/2);
+
+      // --- Collisions with players
+      function collide(player,power){
+        let dx=ball.x-player.x, dy=ball.y-player.y, dist=Math.sqrt(dx*dx+dy*dy);
+        if(dist<playerR+ballR-3){
+          let angle = Math.atan2(ball.y-player.y, ball.x-player.x);
+          let kicked = false;
+          if(player===player1 && keys['f']){ kicked=true; }
+          if(player===player2 && ((keys['/'])||keys['?'])){ kicked=true; }
+          let kickPow = kicked ? 14 : power;
+          ball.vx = Math.cos(angle)*kickPow+(Math.random()-0.5)*0.65;
+          ball.vy = Math.sin(angle)*kickPow+(Math.random()-0.5)*0.65;
+          ball.x += Math.cos(angle)*2; ball.y += Math.sin(angle)*2;
+          if(kicked) playKick();
+        }
+      }
+      collide(player1, 3.5); collide(player2, 3.5);
+
+      // --- Collisions with goalies
+      function collideGoalie(goalie,power){
+        let dx=ball.x-goalie.x, dy=ball.y-goalie.y, dist=Math.sqrt(dx*dx+dy*dy);
+        if(dist<goalieR+ballR-1){
+          let angle = Math.atan2(ball.y-goalie.y, ball.x-goalie.x);
+          ball.vx = Math.cos(angle)*power+(Math.random()-0.5)*0.25;
+          ball.vy = Math.sin(angle)*power+(Math.random()-0.5)*0.25;
+          ball.x += Math.cos(angle)*3;
+          ball.y += Math.sin(angle)*3;
+        }
+      }
+      collideGoalie(goalie1,12);
+      collideGoalie(goalie2,12);
+
+      // --- Ball within field left/right (not in goal)
+      if(ball.x-ballR<0) { ball.x=ballR+2; ball.vx=-ball.vx*0.85; }
+      if(ball.x+ballR>fieldW) { ball.x=fieldW-ballR-2; ball.vx=-ball.vx*0.85; }
+
+      // --- GOAL!
+      if(goalR){
+        score1++; playWhistle(); updateScoreDisplay(); started=false;
+        if(score1>=3){gameOver=true;finishGame();return;}
+        setTimeout(()=>startKickoff(-1),1100);
+      }else if(goalL){
+        score2++; playWhistle(); updateScoreDisplay(); started=false;
+        if(score2>=3){gameOver=true;finishGame();return;}
+        setTimeout(()=>startKickoff(1),1100);
+      }
+
+      // --- Drawing
+      draw();
+      if(!gameOver) requestAnimationFrame(mainLoop);
+    }
+
+    function updateScoreDisplay() {
+      score1El.textContent = score1;
+      score2El.textContent = score2;
+      winnerMsg.textContent = '';
+    }
+    function finishGame(){
+      winnerMsg.textContent = score1>score2 ? "  P1 Wins!" : (score1<score2?"  P2 Wins!":" Draw!");
+      winnerMsg.className = "winner";
+      playWhistle();
+    }
+
+    // --- Drawing
+    function draw() {
+      // Field/grass
+      ctx.clearRect(0,0,fieldW,fieldH);
+      for(let i=0;i<fieldW;i+=62){
+        ctx.fillStyle = i%124==0 ? "#289c35" : "#23b232";
+        ctx.fillRect(i,0,62,fieldH);
+      }
+      // Sides, circle, goals
+      ctx.lineWidth=5; ctx.strokeStyle="#fff";
+      ctx.strokeRect(0,0,fieldW,fieldH);
+      ctx.beginPath(); ctx.arc(fieldW/2,fieldH/2,60,0,Math.PI*2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(fieldW/2,0); ctx.lineTo(fieldW/2,fieldH); ctx.stroke();
+      // Goals
+      ctx.lineWidth=8; ctx.strokeStyle="#ffe504";
+      ctx.strokeRect(0,fieldH/2-goalH/2,goalW,goalH);
+      ctx.strokeRect(fieldW-goalW,fieldH/2-goalH/2,goalW,goalH);
+      ctx.lineWidth=1;
+
+      // Draw players
+      drawPlayer(player1,playerR,"#1160bc");
+      drawPlayer(player2,playerR,"#b8381e");
+      // Draw goalies (AI)
+      drawPlayer(goalie1,goalieR,"#d1a80d");
+      drawPlayer(goalie2,goalieR,"#18944c");
+      // Draw ball (soccer pattern)
+      drawBall(ball);
+    }
+    function drawPlayer(p, r, stroke) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2);
+      ctx.fillStyle = p.color; ctx.fill();
+      ctx.lineWidth=3; ctx.strokeStyle=stroke; ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath(); ctx.arc(p.x-7,p.y-7,3,0,Math.PI*2); ctx.fillStyle="#111"; ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x+7,p.y-7,3,0,Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+    function drawBall(b) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(b.x,b.y,ballR,0,Math.PI*2); ctx.fillStyle="#fff"; ctx.fill(); ctx.strokeStyle="#222"; ctx.stroke();
+      ctx.translate(b.x, b.y);
+      for(let i=0;i<5;++i){
+        ctx.rotate((2*Math.PI)/5);
+        ctx.beginPath();
+        for(let j=0;j<5;++j){
+          let angle = (j * 2 * Math.PI)/5;
+          let r = ballR*0.44;
+          ctx.lineTo(Math.cos(angle)*r, Math.sin(angle)*r);
+        }
+        ctx.closePath();
+        ctx.fillStyle = i%2==0 ? "#222" : "#fff";
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    // ---- Start up!
+    resetGame();
+  </script>
+</body>
+</html>
